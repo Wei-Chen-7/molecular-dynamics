@@ -54,22 +54,28 @@ def pair_forces(positions, box, potential: LennardJones, i_idx, j_idx):
         ``sum_{i<j} r_ij . F_ij``, used for the virial pressure.
     """
     positions = np.asarray(positions, dtype=float)
-    box = np.asarray(box, dtype=float)
     n, dim = positions.shape
+    box = np.broadcast_to(np.asarray(box, dtype=float), (dim,))
     forces = np.zeros((n, dim))
     i_idx = np.asarray(i_idx)
     j_idx = np.asarray(j_idx)
     if i_idx.size == 0:
         return forces, 0.0, 0.0
 
-    rij = positions[i_idx] - positions[j_idx]
-    rij -= box * np.round(rij / box)  # minimum image
-    r2 = np.einsum("ij,ij->i", rij, rij)
+    # Work one component at a time: 1-D gathers are much cheaper than fancy
+    # indexing whole (npairs, d) rows.
+    rij = []
+    r2 = 0.0
+    for k in range(dim):
+        x = positions[:, k]
+        d = x[i_idx] - x[j_idx]
+        d -= box[k] * np.rint(d / box[k])  # minimum image
+        rij.append(d)
+        r2 = r2 + d * d
 
-    within = r2 < potential.rc2
-    if not np.any(within):
+    within = np.flatnonzero(r2 < potential.rc2)
+    if within.size == 0:
         return forces, 0.0, 0.0
-    rij = rij[within]
     r2 = r2[within]
     i_idx = i_idx[within]
     j_idx = j_idx[within]
@@ -84,12 +90,12 @@ def pair_forces(positions, box, potential: LennardJones, i_idx, j_idx):
 
     # F_ij = 24 eps (2 sr12 - sr6) * r_ij / r^2 = factor * r_ij.
     factor = 24.0 * potential.epsilon * (2.0 * sr12 - sr6) * inv_r2
-    fvec = factor[:, None] * rij
 
     # Scatter with opposite signs; bincount is far faster than np.add.at.
     for k in range(dim):
-        forces[:, k] += np.bincount(i_idx, weights=fvec[:, k], minlength=n)
-        forces[:, k] -= np.bincount(j_idx, weights=fvec[:, k], minlength=n)
+        f = factor * rij[k][within]
+        forces[:, k] = (np.bincount(i_idx, weights=f, minlength=n)
+                        - np.bincount(j_idx, weights=f, minlength=n))
 
     virial = float(np.sum(factor * r2))  # sum r_ij . F_ij
     return forces, potential_energy, virial
@@ -113,9 +119,10 @@ class System:
     use_cell_list : bool or "auto"
         Whether to use the linked-cell list.  ``"auto"`` (the default) uses it
         only when it is valid (>= 3 cells per dimension) *and* the system is
-        large enough (``N >= 120``) for the ``O(N)`` scaling to beat the
-        vectorized brute-force ``O(N**2)`` loop; below that the brute-force list
-        is faster.  Either way the results are identical.
+        not too small (``N >= 120``); below that the vectorized brute-force
+        ``O(N**2)`` list is faster.  The exact break-even point depends on the
+        machine and dimension, typically a few hundred particles.  Either way
+        the results agree to floating-point rounding.
     """
 
     _CELL_LIST_MIN_N = 120
@@ -136,6 +143,7 @@ class System:
                 np.asarray(masses, dtype=float), (self.n,)
             ).copy()
         self._cell_list = CellList(self.box, self.potential.rc)
+        self._all_pairs = None  # brute-force pair list, built on first use
         if use_cell_list == "auto":
             self.use_cell_list = (self._cell_list.usable
                                   and self.n >= self._CELL_LIST_MIN_N)
@@ -165,7 +173,10 @@ class System:
         if self.use_cell_list and self._cell_list.usable:
             i_idx, j_idx = self._cell_list.candidate_pairs(self.positions)
         else:
-            i_idx, j_idx = all_pairs(self.n)
+            # Every pair is a candidate, so the list never changes: build it once.
+            if self._all_pairs is None:
+                self._all_pairs = all_pairs(self.n)
+            i_idx, j_idx = self._all_pairs
         return pair_forces(self.positions, self.box, self.potential, i_idx, j_idx)
 
     # -- observables --------------------------------------------------------

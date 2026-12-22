@@ -12,7 +12,6 @@ import matplotlib
 matplotlib.use("Agg")  # must precede the pyplot import
 
 import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
 
 __all__ = [
     "plot_energy",

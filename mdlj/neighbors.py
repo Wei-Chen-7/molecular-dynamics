@@ -12,11 +12,10 @@ the actual cutoff test and force evaluation happen in
 :func:`mdlj.simulation.pair_forces`, so the cell list is guaranteed to yield
 exactly the same forces and energies as the brute-force ``O(N**2)`` loop.
 
-The implementation is fully vectorized: the only Python-level loop is over the
-*constant* number of stencil offsets (5 in 2-D, 14 in 3-D), never over cells or
-particle pairs.  Particles are bucketed by cell with a counting sort, and for
-each offset the partners of every particle are gathered from the neighbouring
-cell in one shot.
+The implementation is fully vectorized: there is no Python-level loop over
+cells or particle pairs.  Particles are bucketed by cell with a counting sort,
+and the partners of every particle are gathered from all its neighbouring cells
+(4 forward stencil offsets in 2-D, 13 in 3-D) in one shot.
 
 To keep the periodic bookkeeping unambiguous the cell list is only used when
 there are at least three cells along every dimension (so that a cell and its
@@ -76,7 +75,7 @@ class CellList:
         self.ncell = np.maximum(np.floor(self.box / self.rc).astype(int), 1)
         # A valid periodic cell list needs >= 3 cells per dimension.
         self.usable = bool(np.all(self.ncell >= 3))
-        self._stencil = _half_stencil(self.dim)
+        self._stencil = _half_stencil(self.dim)  # row 0 is the zero offset
 
     @staticmethod
     def _gather(source, target_flat, cell_start, cell_count, order):
@@ -91,12 +90,11 @@ class CellList:
         if total == 0:
             return (np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp))
         i = np.repeat(source, counts)
-        # Offset of each output slot within its neighbour block.
-        block_start = np.zeros(counts.size, dtype=np.intp)
-        np.cumsum(counts[:-1], out=block_start[1:])
-        within = np.arange(total) - np.repeat(block_start, counts)
-        base = np.repeat(cell_start[target_flat], counts)
-        j = order[base + within]
+        # Slot k of the output sits at k - block_start within its own block, so
+        # its partner is order[cell_start + (k - block_start)].
+        block_start = np.cumsum(counts) - counts
+        shift = np.repeat(cell_start[target_flat] - block_start, counts)
+        j = order[np.arange(total) + shift]
         return i, j
 
     def candidate_pairs(self, positions: np.ndarray):
@@ -123,20 +121,12 @@ class CellList:
         order = np.argsort(flat, kind="stable").astype(np.intp)
 
         source = np.arange(n, dtype=np.intp)
-        i_list = []
-        j_list = []
-        for delta in self._stencil:
-            if not np.any(delta):
-                # Same cell: keep each unordered pair once (i < j).
-                i, j = self._gather(source, flat, cell_start, cell_count, order)
-                keep = i < j
-                i_list.append(i[keep])
-                j_list.append(j[keep])
-            else:
-                neigh = (coords + delta) % self.ncell
-                tflat = np.ravel_multi_index(neigh.T, self.ncell)
-                i, j = self._gather(source, tflat, cell_start, cell_count, order)
-                i_list.append(i)
-                j_list.append(j)
-
-        return np.concatenate(i_list), np.concatenate(j_list)
+        # Same cell: keep each unordered pair once (i < j).
+        i0, j0 = self._gather(source, flat, cell_start, cell_count, order)
+        keep = i0 < j0
+        # All forward neighbour cells in a single gather, offset by offset.
+        neigh = (coords + self._stencil[1:, None, :]) % self.ncell  # (s, n, d)
+        targets = np.ravel_multi_index(np.moveaxis(neigh, -1, 0), self.ncell)
+        i1, j1 = self._gather(np.tile(source, len(targets)), targets.ravel(),
+                              cell_start, cell_count, order)
+        return (np.concatenate([i0[keep], i1]), np.concatenate([j0[keep], j1]))

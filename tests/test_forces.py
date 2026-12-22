@@ -4,7 +4,6 @@ import numpy as np
 
 from mdlj import LennardJones, System, initialize_positions
 from mdlj.neighbors import CellList, all_pairs
-from mdlj.observables import minimum_image_distances
 from mdlj.simulation import pair_forces
 
 

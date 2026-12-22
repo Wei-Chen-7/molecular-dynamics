@@ -38,8 +38,8 @@ reference or the brute-force implementation.
   floating-point precision.
 - **Periodic boundaries with the minimum-image convention** in 2-D and 3-D.
 - **Fully vectorized `O(N)` linked-cell list** whose forces, energy and virial
-  match the brute-force `O(N²)` loop to machine precision — the only Python-level
-  loop is over the constant neighbour stencil, never over cells or pairs.
+  match the brute-force `O(N²)` loop to machine precision — with no Python-level
+  loop over cells or pairs.
 - **Observables**: kinetic/potential energy, instantaneous temperature from
   equipartition, radial distribution function `g(r)`, speed histogram, and the
   virial pressure.
@@ -111,7 +111,7 @@ kinetic energy per component (per-component velocity variance within `~1%` of
 # install
 pip install -r requirements.txt          # numpy, scipy, matplotlib, pillow, pytest
 
-# run the physics test suite (~30 s, deterministic)
+# run the physics test suite (~10 s, deterministic)
 python -m pytest -q
 
 # generate the figures above

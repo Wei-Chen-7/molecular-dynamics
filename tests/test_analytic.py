@@ -10,7 +10,7 @@ def test_speed_pdf_normalized():
     """The Maxwell-Boltzmann speed PDF integrates to 1 in 2-D and 3-D."""
     for dim in (2, 3):
         area, _ = integrate.quad(
-            lambda v: analytic.maxwell_boltzmann_speed_pdf(v, 1.3, dim), 0, 20
+            lambda v, dim=dim: analytic.maxwell_boltzmann_speed_pdf(v, 1.3, dim), 0, 20
         )
         assert abs(area - 1.0) < 1e-6
 
